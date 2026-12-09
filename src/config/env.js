@@ -29,7 +29,9 @@ export const env = {
     password: process.env.DB_PASSWORD || '',
     database: process.env.DB_NAME,
     // TiDB Cloud needs TLS; local XAMPP does not
-    ssl: process.env.DB_SSL === 'true' ? { minVersion: 'TLSv1.2' } : undefined,
+    ssl: process.env.DB_SSL === 'true' || /tidbcloud\.com$/i.test(process.env.DB_HOST || '')
+  ? { minVersion: 'TLSv1.2' }
+  : undefined,
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
