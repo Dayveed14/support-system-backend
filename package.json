@@ -3,7 +3,14 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "scripts": { "dev": "nodemon src/server.js", "start": "node src/server.js" },
+  "scripts": {
+    "dev": "nodemon src/server.js",
+    "start": "node src/server.js",
+    "setup-db": "node scripts/setup-db.js",
+    "create-super-admin": "node scripts/create-super-admin.js",
+    "migrate:multitenant": "node scripts/migrate-to-multitenant.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js"
+  },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
@@ -14,5 +21,7 @@
     "jsonwebtoken": "^9.0.2",
     "mysql2": "^3.12.0"
   },
-  "devDependencies": { "nodemon": "^3.1.9" }
+  "devDependencies": {
+    "nodemon": "^3.1.9"
+  }
 }

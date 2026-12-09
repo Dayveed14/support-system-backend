@@ -1,102 +1,89 @@
-# SupportDesk API (Node.js + Express + MySQL)
+# SupportDesk API
 
-Authentication backend for the SupportDesk frontend. It implements registration, login, JWT authentication, and a protected current-user endpoint. Public registration always creates a `customer`; never accept a role from the public registration request.
+Multi-tenant helpdesk backend (Node.js, Express, MySQL/TiDB). One deployment serves many organizations; each one only ever sees its own users, tickets and settings.
 
-## Requirements
-- Node.js 18+
-- XAMPP with MySQL/MariaDB running (or MySQL/TiDB)
+## Concepts
 
-## 1. Create the database
-1. Start **MySQL** in the XAMPP Control Panel.
-2. Open phpMyAdmin (`http://localhost/phpmyadmin`).
-3. Import `database.sql` from this folder. It creates the `supportdesk` database and `users` table.
+| Role | Who | Can do |
+|---|---|---|
+| `super_admin` | You, the platform owner | Onboard organizations, suspend them, switch modules on/off |
+| `admin` | An organization's admin | Invite people, manage settings, branding, reports, integrations, assign tickets |
+| `agent` | Support staff | Work tickets for their department, internal notes, take/hand back tickets |
+| `requester` | Staff or customers who need help | Raise tickets and reply to their own |
 
-You can also run the SQL file from the MySQL command line. The schema uses standard MySQL features and is suitable for local XAMPP testing and later TiDB use.
+**Modules** are switched on per organization by the platform owner: `sla`, `reports`, `integrations`. A custom feature for one client is built as a new module in this codebase and switched on only for them.
 
-## 2. Configure environment
-From this `backend` directory, copy `.env.example` to `.env` and configure it. Typical XAMPP defaults are:
+## Code layout
 
-```env
-NODE_ENV=development
-PORT=4000
-CLIENT_ORIGIN=http://localhost:5173
-DB_HOST=127.0.0.1
-DB_PORT=3306
-DB_USER=root
-DB_PASSWORD=
-DB_NAME=supportdesk
-JWT_SECRET=replace_with_a_random_secret_at_least_32_characters_long
-JWT_EXPIRES_IN=1d
-BCRYPT_SALT_ROUNDS=12
+```
+src/
+  models/       every SQL query; tenant functions take orgId first and refuse to run without it
+  services/     business rules
+  controllers/  HTTP request/response only
+  routes/       URLs + middleware (auth, role, module)
+  middleware/   requireAuth, requireRole, requireOrgMember, requireModule, requireApiKey
+database/schema.sql
+scripts/        setup-db, create-super-admin, migrate-to-multitenant
+test/api.test.js
 ```
 
-Use a long, random JWT secret; do not commit `.env` or share it. If your XAMPP MySQL root user has a password, set `DB_PASSWORD` accordingly.
+The organization always comes from the signed-in user (JWT + database) or the API key, never from the request body.
 
-## 3. Install and start
+## Fresh install
+
+1. Create an empty database (XAMPP: phpMyAdmin → New → `supportdesk`).
+2. `cp .env.example .env` and fill it in. Generate the two secrets:
+   ```bash
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"   # use one for JWT_SECRET, another for ENCRYPTION_KEY
+   ```
+   For TiDB Cloud set `DB_PORT=4000` and `DB_SSL=true`.
+3. ```bash
+   npm install
+   npm run setup-db
+   npm run create-super-admin -- "Your Name" you@example.com "a-long-password"
+   npm run dev
+   ```
+4. Sign in on the frontend with that account → **Platform Console** → create an organization → send the invite link to its admin.
+
+## Upgrading the old single-organization database
+
+**Back up first.** This moves every existing user and ticket into one organization. Ticket numbers stay the same, `customer` becomes `requester`, and all three modules are switched on for it.
+
 ```bash
-cd backend
-npm install
-npm run dev
+npm run migrate:multitenant -- --name "Red Earth Tech" --slug redearth
+npm run create-super-admin -- "Your Name" platform-owner@example.com "a-long-password"
 ```
 
-Start the frontend in a second terminal from the project root:
+Use a different email for the platform owner than any existing user. Everyone has to sign in again afterwards.
+
+## Tests
+
 ```bash
-npm install
-cp .env.example .env
-npm run dev
+# needs a throwaway database whose name ends in _test (it is wiped)
+DB_NAME=supportdesk_test npm test
 ```
 
-On Windows Command Prompt, copy environment examples with `copy .env.example .env` instead of `cp`. Restart Vite after changing `.env`.
+The tests cover onboarding, invitations, tickets, settings, modules, API keys, signed webhooks and branding, plus that one organization can't read, reply to, assign or report on another's data.
 
 ## Endpoints
-Base URL: `http://localhost:4000/api`
 
-- `GET /api/health` — API health check
-- `POST /auth/register` — `{ "name": "Ada Example", "email": "ada@example.com", "password": "strongpass123" }`
-- `POST /auth/login` — `{ "email": "ada@example.com", "password": "strongpass123" }`
-- `GET /auth/me` — protected; requires `Authorization: Bearer <token>`
+| Area | Endpoints |
+|---|---|
+| Auth | `POST /api/auth/login`, `POST /api/auth/register` (self sign-up, only if the org allows it), `GET /api/auth/me`, `GET/POST /api/auth/invitations/:token[/accept]` |
+| Public | `GET /api/public/organizations/:slug` (branding for the sign-in page) |
+| Platform | `GET/POST /api/platform/organizations`, `PATCH /:id`, `PUT /:id/modules/:key`, `POST /:id/admin-invitations`, `GET /api/platform/modules` |
+| Users | `GET /api/users`, `PATCH /api/users/:id`, `GET/POST /api/users/invitations`, `DELETE /api/users/invitations/:id` |
+| Settings | `GET /api/settings/context` (any member), `GET /api/settings`, `PATCH /api/settings/organization`, `POST/PATCH /api/settings/{departments,categories,priorities}[/:id]` |
+| Tickets | `GET/POST /api/tickets`, `GET /api/tickets/:id`, `POST /:id/replies` (`isInternal` for staff notes), `PATCH /:id/status`, `PATCH /:id/assignment`, `GET /api/tickets/agents` |
+| SLA module | `GET /api/sla/overview` |
+| Reports module | `GET /api/reports/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` |
+| Integrations module | `/api/integrations/api-keys`, `/api/integrations/webhooks` (+ `/:id/test`, `/:id/deliveries`) |
+| Public API (X-Api-Key) | `GET /api/v1/tickets`, `GET /api/v1/tickets/TKT-00012`, `POST /api/v1/tickets` |
 
-Successful login/registration returns `{ success, message, data: { user, token } }`. The frontend stores the JWT in localStorage and uses it to restore the signed-in session. Logout clears the local token.
+### Webhooks
 
-## Roles
-Registration is customer-only. Agent/admin users should be provisioned through a trusted administrative process; do not allow a public client to choose its role. For local development, after creating an account you can change its role directly in phpMyAdmin if you need to test the existing agent/admin dashboard, e.g. update a specific user's `role` to `agent` or `admin`.
+Events: `ticket.created`, `ticket.replied`, `ticket.status_changed`, `ticket.assigned`. Each POST carries `X-SupportDesk-Signature: sha256=HMAC(secret, "<X-SupportDesk-Timestamp>.<raw body>")`. In production, webhook URLs must be `https://` and resolve to public addresses.
 
-## Structure
-```text
-src/
-  config/       env and database pool
-  controllers/  HTTP request/response handling
-  middleware/   JWT auth and error handling
-  routes/       auth endpoint definitions
-  services/     registration, login, password hashing, token generation
-  utils/        ApiError and async handler
-```
+### Subdomains (optional)
 
-The current ticket/dashboard data remains frontend mock data; this backend only implements authentication and registration, as requested.
-
-
-## Ticket replies, status and assignment
-
-The API now persists ticket replies in `ticket_replies` and persists ticket status and agent assignment in `tickets`.
-
-### Existing XAMPP database
-
-If you already imported the original schema and have users/tickets in MySQL, import `migrations/001_ticket_replies.sql` through phpMyAdmin. It only adds the replies table and preserves existing records. For a brand-new database, `database.sql` includes this table.
-
-### Ticket endpoints (JWT required)
-
-- `GET /api/tickets` — list tickets visible to the current user, including persisted replies.
-- `POST /api/tickets` — create a customer ticket.
-- `GET /api/tickets/agents` — list support agents for the staff UI.
-- `POST /api/tickets/:ticketId/replies` — add a reply; body: `{ "message": "..." }`.
-- `PATCH /api/tickets/:ticketId/status` — update status; body: `{ "status": "Pending" }`. Valid statuses: `Open`, `Pending`, `Resolved`, `Closed`.
-- `PATCH /api/tickets/:ticketId/assignment` — admin-only assignment; body: `{ "agentId": 12 }` or `{ "agentId": null }` to unassign.
-
-The `:ticketId` path parameter is the numeric database ID (`dbId` on the ticket object), not the human-readable reference like `TKT-00001`. The frontend handles this automatically.
-
-### Roles
-
-- Customers can view and reply to their own non-closed tickets.
-- Agents can view/reply to tickets assigned to them or currently unassigned, and update those tickets' statuses.
-- Admins can view/reply to all tickets, update status, and assign/unassign agents.
-- Public registration still creates customer accounts only. To promote a trusted user, run `UPDATE users SET role = 'agent' WHERE email = 'agent@example.com';` or set `role = 'admin'` for an administrator, then sign out and sign in again so the new role is reflected in the JWT.
+Set `PLATFORM_DOMAIN=supportdesk.com` to accept requests from `https://<slug>.supportdesk.com`. Without it, organizations use `https://your-frontend/?org=<slug>`.

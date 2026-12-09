@@ -7,7 +7,7 @@ export function notFound(req, res) {
 export function errorHandler(error, req, res, next) {
   if (res.headersSent) return next(error);
   const statusCode = error.statusCode || 500;
-  if (env.nodeEnv !== 'production') console.error(error);
+  if (statusCode >= 500) console.error(error);
   res.status(statusCode).json({
     success: false,
     message: statusCode === 500 && env.nodeEnv === 'production'
